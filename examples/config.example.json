@@ -94,6 +94,7 @@
   "life": {
     "enabled": true,
     "inject": true,
+    "autoRefresh": true,
     "proactive": false,
     "proactivePrivate": true,
     "proactiveGroup": false,

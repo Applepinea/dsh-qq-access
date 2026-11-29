@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import { registerUi } from './lib/ui.mjs';
 import { MemeLibrary } from './lib/memes.mjs';
 import { MemeClassifier } from './lib/meme-classify.mjs';
+import { recordManagedStartupFailure } from './lib/startup.mjs';
 
 export const name = 'qq-access';
 export const inject = ['agents', 'tools', 'systemPrompt', 'llm'];
@@ -112,41 +113,50 @@ export async function apply(ctx, config = {}) {
       // Installation and human QR login must not block the desktop Host's ready
       // handshake. qq_status remains available throughout this background task.
       background = (async () => {
-        await manager.start(runtime.shutdown.signal);
-        const account = await manager.waitForLogin();
-        checkSignal(runtime.shutdown.signal);
+        let stage = 'lock';
+        try {
+          // 先拿数据目录锁，再启动 NapCat：锁冲突不应该把刚拉起的 NapCat 带走。
+          await runtime.prepareDataDir();
 
-        // 首次配置：用户没有填号，刚扫完码。把它写回 config.json，
-        // 然后停下来等用户重启 DSH —— 运行中的 runtime 还拿着 selfId '' ，
-        // 就算继续跑也收发不了消息。
-        if (resolved.loginPending) {
-          const selfId = String(account ?? '').trim();
-          if (!/^[1-9]\d{4,11}$/.test(selfId)) throw new Error('扫码登录成功，但没能从 NapCat 日志里认出 QQ 号；请重载插件后手动填写。');
-          const file = resolved.configPath;
-          const raw = JSON.parse(await readFile(file, 'utf8'));
-          raw.selfId = selfId;
-          raw.loginPending = false;
-          const tmp = file + '.tmp';
-          await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-          await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
-          await rename(tmp, file);
-          runtime.needsRestart = { selfId, at: Date.now() };
-          logger.info?.('[dsh-qq-access] 首次登录成功：QQ ' + selfId + '。配置已写回，请重启 DSH 让它生效。');
-          noteLog('首次登录成功，已把 selfId=' + selfId + ' 写回配置；等待用户重启 DSH。');
-          return;
-        }
+          stage = 'manager-start';
+          await manager.start(runtime.shutdown.signal);
 
-        await runtime.start();
-        logger.info?.('QQ 托管接入已就绪。');
-        await manager.monitor(connected => { runtime.connected = connected; });
-      })().catch(async () => {
-        if (!runtime.shutdown.signal.aborted) {
-          runtime.connected = false;
-          runtime.bootError = 'NapCat 启动或登录失败。请检查本机 NapCat 日志，完成扫码后重载插件。';
-          logger.warn?.(runtime.bootError);
+          stage = 'login';
+          const account = await manager.waitForLogin();
+          checkSignal(runtime.shutdown.signal);
+
+          // 首次配置：用户没有填号，刚扫完码。把它写回 config.json，
+          // 然后停下来等用户重启 DSH —— 运行中的 runtime 还拿着 selfId '' ，
+          // 就算继续跑也收发不了消息。
+          if (resolved.loginPending) {
+            const selfId = String(account ?? '').trim();
+            if (!/^[1-9]\d{4,11}$/.test(selfId)) throw new Error('扫码登录成功，但没能从 NapCat 日志里认出 QQ 号；请重载插件后手动填写。');
+            const file = resolved.configPath;
+            const raw = JSON.parse(await readFile(file, 'utf8'));
+            raw.selfId = selfId;
+            raw.loginPending = false;
+            const tmp = file + '.tmp';
+            await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+            await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+            await rename(tmp, file);
+            runtime.needsRestart = { selfId, at: Date.now() };
+            logger.info?.('[dsh-qq-access] 首次登录成功：QQ ' + selfId + '。配置已写回，请重启 DSH 让它生效。');
+            noteLog('首次登录成功，已把 selfId=' + selfId + ' 写回配置；等待用户重启 DSH。');
+            return;
+          }
+
+          stage = 'runtime';
+          await runtime.start({ lockHeld: true });
+          logger.info?.('QQ 托管接入已就绪。');
+
+          stage = 'monitor';
+          await manager.monitor(connected => { runtime.connected = connected; });
+        } catch (error) {
+          await recordManagedStartupFailure({ stage, error, runtime, manager, logger, noteLog });
         }
-        await manager.stop();
-      }).catch(() => { logger.warn?.('NapCat 停止失败，请在本机检查托管进程。'); });
+      })().catch(error => {
+        logger.warn?.('QQ 托管启动流程异常：' + String(error?.message ?? error));
+      });
       logger.info?.('NapCat 托管启动中，可调用 qq_status 查看进度；扫码页就绪后会自动打开。');
     } else {
       await runtime.start();
