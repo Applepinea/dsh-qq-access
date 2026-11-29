@@ -1,5 +1,61 @@
 # 变更记录
 
+## 1.6.0
+
+### 新增
+
+- **内置内分泌模块**（移植 [dsh-fatfish-endocrine](https://github.com/shiliman/dsh-fatfish-endocrine)，MIT）：
+  15 条激素的昼夜节律、28 天周期、场景脉冲和 17 个可选疾病，状态落盘到
+  `data/endocrine/state.json`，重启后继续。默认关闭。
+  这一层只影响她自己的语气和精力，**不参与人格、关系、权限、拒绝和不可逆动作的判定**。
+- **QQ 专用提示词适配层**：刻意不复用上游 `renderStateText()`，只输出主观感受
+  （「小腹发沉」「提不起劲」），不输出激素名、数值、疾病名或精神标签。
+  以 `order: 490` 注入，排在 persona(500) 之前，冲突时人格优先。
+- **群聊自动脱敏**：群聊和非主人私聊只拿到粗粒度「精力偏低 / 状态正常」，
+  不出现周期、疾病或激素信息；`injectScope` 默认 `owner-private`。
+- **面板「内分泌」卡片**：可开关、设置注入范围、用聊天事件推动激素、
+  允许/禁止随机疾病加重、用情感状态驱动 mood、调整周期长度，并显示激素条与周期。
+- **`qq_endocrine` 工具**：仅管理员私聊可用，只在启用时注册；
+  支持 status / preview / push / inject / drug / scenario / trigger / relief / cure /
+  cycle / cycleAdvance / cycleSet / cycleReset / mood / mental。
+- **虚拟人生日程支持每周自动更新**：
+  - 以本地周一为锚点保存 `weekStart`，启动时和运行中每 60 秒检查是否跨周；
+  - 过期后在后台生成，不阻塞 QQ 收发；失败按 10 分钟退避；
+  - 面板新增「每周自动更新」开关，默认开启，关闭后只能手动生成。
+
+### 改进
+
+- **新一周不再照抄上一周**：生成提示词带上上一周的主题、具体活动、菜名和穿搭风格，
+  要求至少换掉 5 个每日主题、不复用上述元素；
+  生成后计算主题/活动/餐食/穿搭的加权重复度，达到 50% 会在第一次打回重写。
+- **日程和内分泌不再打架**：
+  - 只描述已经到饭点的餐（早 9:00 / 午 13:00 / 晚 19:00），
+    早八不会再出现「晚餐已经吃了」；
+  - 日程里的心情改称「今天的整体心情」，明确只是当天背景，不覆盖当前身体状态；
+  - 日程说在睡觉 / 忙 / 专注时，回消息要像被吵醒或抽空回一句，不能一边说在忙一边长篇展开。
+
+### 修复
+
+- **启动锁误判导致整个 QQ 接入起不来**：`runtime.lock` 原本只记 PID，
+  旧锁里的 PID 被系统复用时会被当成「仍被持有」，启动直接失败，
+  而失败路径还会 `taskkill /T /F` 掉整棵 NapCat 进程树，WebUI 一起消失。
+  现在改成带心跳的锁 v2（`pid/token/hostname/createdAt/updatedAt/execPath/argv`，
+  15s 心跳、90s 视为过期、过期后原子改名接管），并兼容读取 v1 旧锁。
+- **启动失败时不再无条件清理 NapCat**：拆成 `shouldStopRuntime` / `shouldStopManager`
+  两个判定 —— 锁冲突只停 runtime；`manager-start` 失败才清 manager；
+  登录 / runtime / monitor 阶段失败保留已经启动的 NapCat，方便继续扫码和打开 WebUI。
+- **`qq_status` 在 runtime 停止后读不到诊断信息**：给 `runTool` 加 `allowClosed`，
+  只有 `qq_status` 使用，停掉之后仍能看到 `bootError`、锁持有者和 NapCat 状态。
+- **面板白屏**：新增的内分泌卡片里 `hormones.map((h) => h("div", …))`
+  把 createElement 的 `h` 遮蔽成了激素项，渲染直接抛 `h is not a function`。
+  变量改名，并补了一条面板完整渲染的回归测试。
+
+### 其他
+
+- 新增 `lib/lock.mjs`、`lib/startup.mjs`、`lib/endocrine/`，
+  以及 `tests/lock.test.mjs`、`tests/startup.test.mjs`、`tests/endocrine.test.mjs`。
+- 测试数 227 → 246，全部通过；`node scripts/check.mjs` 47 个文件全部通过。
+
 ## 1.5.6
 
 ### 新增
