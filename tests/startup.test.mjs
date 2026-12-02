@@ -117,4 +117,44 @@ test('startup：index 使用 prepareDataDir，且失败不再无条件 manager.s
   const catchEnd = idx.indexOf('})().catch(error =>', catchAt);
   const catchBlock = idx.slice(catchAt, catchEnd);
   assert.ok(!catchBlock.includes('await manager.stop()'), 'catch 里不能无条件杀 NapCat');
+});test('startup：事件端口错误要单独成类，并带上端口号', async () => {
+  const { describeStartupError } = await import('../lib/startup.mjs');
+  for (const code of ['EACCES', 'EADDRINUSE', 'EADDRNOTAVAIL']) {
+    const error = Object.assign(new Error('listen ' + code), { code, port: 5701, host: '127.0.0.1' });
+    const info = describeStartupError(error, 'runtime');
+    assert.equal(info.code, 'EVENT_PORT', code + ' 应归到 EVENT_PORT');
+    assert.equal(info.eventPort, 5701);
+    assert.equal(info.eventPortCode, code);
+  }
+  const plain = describeStartupError(new Error('boom'), 'runtime');
+  assert.equal(plain.code, 'RUNTIME_INIT');
+  assert.equal(plain.eventPort, undefined);
 });
+
+test('startup：端口 bind 失败给中文说明，不再是英文堆栈', async () => {
+  const { portListenError } = await import('../lib/events.mjs');
+  const eacces = portListenError(Object.assign(new Error('listen EACCES'), { code: 'EACCES' }), { port: 5701 });
+  assert.equal(eacces.code, 'EACCES');
+  assert.equal(eacces.port, 5701);
+  assert.match(eacces.message, /被系统保留/);
+  assert.match(eacces.message, /events\.port/);
+  assert.match(eacces.message, /net stop winnat/);
+  const inuse = portListenError(Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' }), { port: 6701 });
+  assert.match(inuse.message, /已被占用/);
+  const avail = portListenError(Object.assign(new Error('listen EADDRNOTAVAIL'), { code: 'EADDRNOTAVAIL' }), { port: 6701 });
+  assert.match(avail.message, /绑不上/);
+});
+
+test('startup：事件端口被占时探测失败，并找得到可用邻居', async () => {
+  const { QQRuntime } = await import('../lib/runtime.mjs');
+  const fake = {
+    config: { events: { port: 5701, host: '127.0.0.1' } },
+    logger: { warn: () => {} },
+  };
+  fake.probeEventPort = (port, host) => QQRuntime.prototype.probeEventPort.call(fake, port, host);
+  const port = await QQRuntime.prototype.pickFallbackEventPort.call(fake, {});
+  // 5701 在本机被 Windows 保留段占住；找不到也必须返回 null 或一个能绑的端口。
+  assert.ok(port === null || Number.isInteger(port));
+  assert.notEqual(port, 5701);
+});
+

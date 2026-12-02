@@ -1,5 +1,33 @@
 # 变更记录
 
+## 1.6.1
+
+### 修复
+
+- **事件端口撞上 Windows 保留段，QQ 一直「未连接」**：事件接收端口 `events.port` 配的是 5701，
+  而 Windows 把 5631–5730 交给 WinNAT / Hyper-V / Docker 做保留段，落在这段里的端口 bind 得到
+  `EACCES: permission denied`。表现是 NapCat 进程活着、18080 和 6800 都在监听、面板却一直「未连接」，
+  `qq_status` 里 `eventPort: null`、`poll.runs: 0`，日志里只有一行英文堆栈。
+  现在换成 6701，并顺带修掉三个让这个问题难查的地方（见下）。
+
+- **端口错误一律翻译成中文可执行说明**：`lib/events.mjs` 新增 `portListenError()`，
+  按 `EADDRINUSE` / `EACCES` / `EADDRNOTAVAIL` 分别给出「谁占了、怎么改」。
+  以前只认 `EADDRINUSE`，`EACCES` 掉进 else 分支，只剩 `listen EACCES: permission denied`。
+
+- **启动失败原因进面板和 `qq_status`**：新增 `EVENT_PORT` 错误类，`describeStartupError`
+  会带上 `eventPort` 和 `eventPortCode`；面板顶栏的红条除了说「哪个端口、为什么」，
+  还会直接给出改法和一句「改完必须完全退出 DSH 再启动，面板里的『刷新』不会重读配置」。
+
+- **事件端口被占时自动回退**：`initialize()` 先 `probeEventPort()` 探一次，
+  不能 bind 就按 ±10 的步长找可用邻居（最多 20 次），找到就本次临时换口，
+  并在面板和 `qq_status.eventPortFallback` 里同时显示「配置写的」和「这次实际用的」。
+  只改内存、不写回 `config.json`，避免磁盘配置和实际端口悄悄不一致。
+
+### 其他
+
+- 新增 3 条回归测试：端口错误归类、中文说明、回退端口探测。测试数 246 → 249。
+
+
 ## 1.6.0
 
 ### 新增

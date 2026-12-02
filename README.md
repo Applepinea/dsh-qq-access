@@ -171,7 +171,7 @@ dsh plugin --profile desktop add dsh-qq-access
 连不上 npm 时用这种方式。
 
 1. 前往 [GitHub Releases](https://github.com/Applepinea/dsh-qq-access/releases/latest)，下载 `dsh-qq-access.tgz`。
-   同一个 Release 里还有个带版本号的 `dsh-qq-access-1.1.4.tgz`，两个文件内容完全一致，下哪个都行。
+   同一个 Release 里还有个带版本号的 `dsh-qq-access-<版本>.tgz`，两个文件内容完全一致，下哪个都行。
 2. 用下载后的完整路径安装（PowerShell 里路径带空格要加引号）：
 
 ```powershell
