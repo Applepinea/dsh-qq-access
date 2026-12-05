@@ -13,7 +13,7 @@ import { EndocrineStore } from '../lib/endocrine/store.mjs';
 import { VirtualLife, isoDate, weekStartKey } from '../lib/virtual-life.mjs';
 import { buildPrompt, lifeSimilarity } from '../lib/virtual-life-generate.mjs';
 import { makeTools } from '../lib/tools.mjs';
-import { QQRuntime } from '../lib/runtime.mjs';
+import { QQRuntime, isDuplicateOutbound, rememberOutbound } from '../lib/runtime.mjs';
 import { buildCapabilityGuide } from '../lib/capabilities.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -349,5 +349,47 @@ test('日程：到新一周时 runtime 会后台触发一次生成', async () =>
   const skipped = await QQRuntime.prototype.ensureWeeklyLife.call(fake);
   assert.equal(skipped.skipped, true);
   assert.equal(calls.length, 1);
+});
+
+test('出站去重：几乎一样的内容不会连发两遍，日常短句照常发', () => {
+  const buffer = new Map();
+  const config = { reply: { duplicateWindowMs: 120_000 } };
+  const check = (text, now) => isDuplicateOutbound(buffer, config, 'private', '2621997340', text, now);
+  const remember = (text, now) => rememberOutbound(buffer, 'private', '2621997340', text, now);
+
+  assert.equal(check('你好'), false);
+
+  // 实机重复的那两条
+  remember('逛完展出来随便找了家店坐 这个蛋糕比想的好吃');
+  assert.equal(check('逛完展出来随便找了家店坐 这个蛋糕比想的好吃'), true, '一字不差要拦住');
+  assert.equal(check('逛完展出来找了家店坐着 蛋糕比想的好吃'), true, '换个说法但说的是同一件事也要拦住');
+  assert.equal(check('逛完展出来随便找了家店坐 这个蛋糕比想的好吃 [图片]'), true, '带图片标记也要拦住');
+
+  assert.equal(check('完全不同的内容 今天天气不错'), false, '不同内容必须能发');
+
+  // 日常短句连发是正常的，不能吞
+  remember('嗯');
+  assert.equal(check('嗯'), true, '完全相同的短句仍算重复');
+  assert.equal(check('好'), false, '不同的短句要照常发');
+
+  // 超过窗口自动失效
+  const later = Date.now() + 200_000;
+  assert.equal(check('逛完展出来随便找了家店坐 这个蛋糕比想的好吃', later), false, '窗口外不再算重复');
+});
+
+test('出站去重：窗口长度可配置，且不会无限增长', () => {
+  const buffer = new Map();
+  // 窗口有 5 秒下限：调太小没有意义，只保留「几乎同时」这一档。
+  const config = { reply: { duplicateWindowMs: 6_000 } };
+  for (let i = 0; i < 30; i += 1) {
+    rememberOutbound(buffer, 'group', '1', '第' + i + '条完全不同的测试内容');
+  }
+  const kept = buffer.get('group:1');
+  assert.ok(kept.length <= 20, '缓冲只保留最近 20 条，不能无限增长');
+
+  const at = Date.now();
+  rememberOutbound(buffer, 'group', '1', '窗口测试内容一段', at);
+  assert.equal(isDuplicateOutbound(buffer, config, 'group', '1', '窗口测试内容一段', at + 500), true);
+  assert.equal(isDuplicateOutbound(buffer, config, 'group', '1', '窗口测试内容一段', at + 60_000), false);
 });
 
