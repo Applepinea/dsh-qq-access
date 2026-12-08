@@ -3406,6 +3406,42 @@ test('回归：系统样板句被剥掉，正常句子（含英文）不受影�
   assert.equal(stripModelBoilerplate(undefined), '');
 });
 
+// 2026-12-08 实机事故：她在「先不聊了」收尾之后又补了两段
+// 「（这条 chat 对话是私聊，所以我可以正常对他说话）」，被逗号切成两条发出。
+// 那是把内部场景判断当成正文吐了出来。出站要剥掉这类括号旁白和裸句，
+// 但不能误伤正常聊天里的括号注释、转述、争论和提问。
+test('回归：场景旁白（这条对话是私聊）被剥掉，正常聊天不受影响', async () => {
+  const { stripSceneAsides, stripModelBoilerplate } = await import('../lib/util.mjs');
+  // 实机原文：先收尾，再补括号旁白 —— 旁白整块删掉，收尾留着。
+  assert.equal(
+    stripSceneAsides('先不聊了 一会儿再回你，（这条 chat 对话是私聊，所以我可以正常对他说话）'),
+    '先不聊了 一会儿再回你，',
+    '整块括号旁白删掉');
+  assert.equal(stripSceneAsides('（这条 chat 对话是私聊，所以我可以正常对他说话）'), '', '整段旁白剥空');
+  assert.equal(stripSceneAsides('(这是群聊 我要注意措辞)'), '', '半角括号也认');
+  assert.equal(stripSceneAsides('这条 chat 对话是私聊，所以我可以正常对他说话'), '', '无括号裸句也认');
+  // stripModelBoilerplate 内部要先过场景旁白，再过英文样板句。
+  assert.equal(
+    stripModelBoilerplate('换屏换电池 那这就是第二个改机项目了（这条对话是私聊）'),
+    '换屏换电池 那这就是第二个改机项目了',
+    '主出站口也要拦场景旁白');
+  // 正常内容不能误伤
+  assert.equal(stripSceneAsides('（笑）你今天怎么样'), '（笑）你今天怎么样');
+  assert.equal(stripSceneAsides('（我昨天在想的那件事）'), '（我昨天在想的那件事）');
+  assert.equal(stripSceneAsides('她说这条消息是私聊的'), '她说这条消息是私聊的');
+  assert.equal(stripSceneAsides('我们这是群聊不是私聊 你注意点'), '我们这是群聊不是私聊 你注意点');
+  assert.equal(stripSceneAsides('这是私聊还是群聊？你分清楚'), '这是私聊还是群聊？你分清楚');
+  assert.equal(stripModelBoilerplate('换屏换电池 那这就是第二个改机项目了'), '换屏换电池 那这就是第二个改机项目了');
+});
+
+// prompt 层：人格里要有「别把场景判断写进正文、说完收尾就停」的约束，
+// 从源头减少这类旁白出现的概率（出站过滤只是兜底）。
+test('回归：人格里有禁止场景旁白、收尾即停的约束', () => {
+  const rt = read('lib/runtime.mjs');
+  assert.match(rt, /永远不要把「这是私聊\/群聊」/, '人格要禁止把场景判断写进正文');
+  assert.match(rt, /说完收尾就停，不要接着给自己加说明/, '人格要要求收尾即停');
+});
+
 test('回归：三个出站口都过样板句滤网', () => {
   const rt = read('lib/runtime.mjs');
   // 1) 回复流程：settledReply 产出即过滤
