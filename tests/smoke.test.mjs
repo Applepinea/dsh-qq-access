@@ -1736,7 +1736,9 @@ test('待重启屏要按 running 分开文案，不能一直喊「去重启」',
   // 截图里 NapCat 已经跑起来了（state=waiting_login、倒计时 595 秒），
   // 顶部却还写着「请完全退出…再重新启动」，是错的。
   const c = read('lib/client.js');
-  const i = c.indexOf('state.loginPending && !state.needsRestart');
+  // 锚点放在「待登录屏」分支开头：pendingLogin 的计算在更上面，
+  // 从这里截才覆盖得到下面的 running 判断和两套文案。
+  const i = c.indexOf('if (state && state.loginPending && !state.needsRestart) {');
   const seg = c.slice(i, i + 4200);
   assert.match(seg, /const running = Boolean\(nap\.progress\)/, '要有 running 判断');
   assert.ok(seg.includes('正在等你扫码登录'), '跑起来时要说「等你扫码」');

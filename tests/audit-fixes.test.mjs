@@ -80,3 +80,40 @@ test('审计修复：client.js 修好 Steam 解绑、privateMode、表情包开�
   assert.ok(cl.includes('setInterval(() => { load(); }, 2500)'), '待登录屏应自动轮询状态');
   assert.ok(cl.includes('"刷新状态"'), '应有手动刷新按钮');
 });
+
+// 2026-12-09：保存后「有未保存的修改」不消失。
+//
+// 两个原因叠在一起：
+//   1. setDirty(false) 写在 try 末尾，load()/loadEndocrine() 一旦抛错就被跳过 ——
+//      可服务端其实已经接受了这次保存。
+//   2. 待登录屏的轮询 useEffect 依赖 state 对象，而 load() 每次都 setState 新对象，
+//      于是定时器每轮被清掉重建，可能永远不触发。
+test('审计修复：保存成功后一定清掉脏标记，轮询不依赖 state 对象', () => {
+  const cl = read('lib/client.js');
+  // 脏标记必须在重载之前清，且重载失败不能回退它。
+  const saveStart = cl.indexOf('const save = async () => {');
+  // save() 的函数体很长（要拼一整个 patch 对象），窗口给足。
+  const saveBlock = cl.slice(saveStart, cl.indexOf('const runBootstrap = async () => {'));
+  const dirtyIdx = saveBlock.indexOf('setDirty(false);');
+  const reloadIdx = saveBlock.indexOf('await load({ keepSecrets: true });');
+  assert.ok(dirtyIdx > 0, '保存流程里要有 setDirty(false)');
+  assert.ok(reloadIdx > 0, '保存流程里要重载表单');
+  assert.ok(dirtyIdx < reloadIdx, 'setDirty(false) 必须在重载之前，重载失败不该把脏标记留下');
+  assert.ok(/try \{\s*\n\s*await load\(\{ keepSecrets: true \}\);/.test(saveBlock), '重载要单独包一层，失败不冲掉已保存的结论');
+
+  // 轮询只能依赖布尔值，不能依赖 state 对象（否则定时器每轮重建）。
+  assert.ok(cl.includes('const pendingLogin = Boolean(state && state.loginPending && !state.needsRestart);'),
+    '轮询条件要先算成布尔值');
+  assert.ok(cl.includes('}, [pendingLogin, load]);'), '轮询 effect 只能依赖 pendingLogin，不能是 state');
+  // 轮询那一段里不能再出现 [state, load] 这种对象依赖。
+  const pollStart = cl.indexOf('const pendingLogin =');
+  const pollEnd = cl.indexOf('}, [pendingLogin, load]);');
+  assert.ok(pollStart > 0 && pollEnd > pollStart, '应能找到轮询段');
+  assert.ok(!cl.slice(pollStart, pollEnd + 30).includes('[state, load]'), '轮询不能依赖 state 对象');
+
+  // load() 是整对象替换表单：漏掉任何表单字段都会变成 undefined。
+  // memeFolder 是临时参数，但用户刚粘的路径不能在保存后消失。
+  const loadStart = cl.indexOf('setForm((prev) => ({');
+  const loadBlock = cl.slice(loadStart, cl.indexOf('}));', loadStart));
+  assert.ok(loadBlock.includes('memeFolder:'), 'load() 必须保留 memeFolder，否则保存后输入框会被清空');
+});
