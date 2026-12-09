@@ -117,3 +117,37 @@ test('审计修复：保存成功后一定清掉脏标记，轮询不依赖 stat
   const loadBlock = cl.slice(loadStart, cl.indexOf('}));', loadStart));
   assert.ok(loadBlock.includes('memeFolder:'), 'load() 必须保留 memeFolder，否则保存后输入框会被清空');
 });
+
+// 2026-12-09 实机事故：点「保存设置」永远失败，面板底部红字
+// "Cannot access 'data' before initialization"。
+//
+// 原因：修「私聊范围下拉框显示错」时，把 load() 该加的初始化写进了 save() 的
+// 请求体里，写成 privateMode: data.config.access.privateMode —— 而 data 是
+// 本次 fetch 的响应，在那一行还没声明。save() 一进 try 就抛 TDZ，永远走不到
+// fetch，于是所有设置都存不上，而配置文件里原有的值当然「还在」。
+test('审计修复：save() 不能引用尚未声明的 data（TDZ）', () => {
+  const cl = read('lib/client.js');
+  const start = cl.indexOf('const save = async () => {');
+  const end = cl.indexOf('const runBootstrap = async () => {');
+  const saveBlock = cl.slice(start, end);
+
+  // 找到 const data = await res.json() 的位置，它之前不许出现 data.xxx
+  const declIdx = saveBlock.indexOf('const data = await res.json();');
+  assert.ok(declIdx > 0, 'save() 里应有 const data = await res.json()');
+  const beforeDecl = saveBlock.slice(0, declIdx);
+  const offenders = beforeDecl
+    .split('\n')
+    .map((l, i) => ({ l: l.trim(), i }))
+    .filter(({ l }) => !l.startsWith('//') && /\bdata\./.test(l));
+  assert.equal(offenders.length, 0,
+    'const data 声明之前不能引用 data，否则是 TDZ：' + JSON.stringify(offenders.slice(0, 2)));
+
+  // 提交的是用户当前选择，必须读 form
+  assert.ok(saveBlock.includes('privateMode: form.privateMode ?? "all"'),
+    'save() 里 privateMode 应读 form，不能读 data');
+  // load() 里必须真的初始化它，否则下拉框仍会落回第一项
+  const loadStart = cl.indexOf('setForm((prev) => ({');
+  const loadBlock = cl.slice(loadStart, cl.indexOf('}));', loadStart));
+  assert.ok(loadBlock.includes('privateMode: data.config.access.privateMode ?? "all"'),
+    'load() 必须初始化 privateMode');
+});

@@ -1,5 +1,22 @@
 # 变更记录
 
+## 1.6.5
+
+### 修复
+
+- **所有设置都存不上，面板底部红字 `Cannot access 'data' before initialization`**：
+  1.6.3 修「私聊范围下拉框总显示所有人」时，把 `load()` 该加的初始化写进了
+  `save()` 的请求体里，写成 `privateMode: data.config.access.privateMode` ——
+  而 `data` 是这次 fetch 的响应，在那一行还没声明。`save()` 一进 try 就抛 TDZ 错误，
+  永远走不到 `fetch`，所以每一个设置都存不上，而配置文件里原有的值当然「还在」。
+
+  现在 `save()` 提交用户当前选中的 `form.privateMode`，`load()` 里补上真正的初始化。
+  两处职责分开：save 提交表单值，load 读服务端值回填。
+
+### 其他
+
+- 新增 1 条回归测试（save() 里 const data 之前不许出现 data.xxx）。测试数 260 → 261。
+
 ## 1.6.4
 
 ### 修复
