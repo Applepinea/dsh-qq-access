@@ -151,3 +151,38 @@ test('审计修复：save() 不能引用尚未声明的 data（TDZ）', () => {
   assert.ok(loadBlock.includes('privateMode: data.config.access.privateMode ?? "all"'),
     'load() 必须初始化 privateMode');
 });
+
+// 2026-12-11 实机：场景旁白又漏了，两种新形态。
+//
+// 上一版只拦「这条对话是私聊，所以我可以正常说话」这种完整元叙述，
+// 于是下面两类全漏出去了：
+//   1. 整条只有「（私聊）」—— 只有场景名词，没有元叙述词
+//   2. 末尾挂一条「（被吵醒的 简短）」—— 是给自己下的回复指令
+// 第 2 类还被逗号切成「（被吵醒的」「简短）」两条，看起来格外诡异。
+test('回归：只有场景名词/自我指令的括号旁注也要拦住', async () => {
+  const { stripSceneAsides, stripModelBoilerplate } = await import('../lib/util.mjs');
+
+  // 实机原样
+  assert.equal(stripSceneAsides('（私聊）'), '', '整条只有「（私聊）」');
+  assert.equal(stripSceneAsides('（被吵醒的 简短）'), '', '整条是自我指令');
+  assert.equal(
+    stripSceneAsides('电影看完了 感觉有点空\n刚跟室友瞎聊到现在 现在躺床上不想动\n你今晚干什么\n（私聊）'),
+    '电影看完了 感觉有点空\n刚跟室友瞎聊到现在 现在躺床上不想动\n你今晚干什么',
+    '末行「（私聊）」要删掉，前面正文保留');
+  assert.equal(
+    stripSceneAsides('睡了…\n你怎么这个点还醒着\n（被吵醒的 简短）'),
+    '睡了…\n你怎么这个点还醒着',
+    '末行自我指令要删掉');
+
+  // 括号直接贴在汉字后面（中间没标点）也要删
+  assert.equal(
+    stripSceneAsides('换屏换电池 那这就是第二个改机项目了（这条对话是私聊）'),
+    '换屏换电池 那这就是第二个改机项目了');
+
+  // 真人会发的括号注释不能误伤 —— 不含场景词/元叙述词的都保留
+  for (const keep of ['（我昨天在想的那件事）', '（笑）你今天怎么样', '我（刚睡醒）看到了',
+    '这个（我觉得）挺好的', '今天好累（叹气）']) {
+    assert.equal(stripSceneAsides(keep), keep, '不能误删：' + keep);
+  }
+  assert.equal(stripModelBoilerplate('（私聊）'), '', '主出站口也要拦');
+});
