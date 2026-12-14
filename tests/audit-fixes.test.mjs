@@ -186,3 +186,24 @@ test('回归：只有场景名词/自我指令的括号旁注也要拦住', asyn
   }
   assert.equal(stripModelBoilerplate('（私聊）'), '', '主出站口也要拦');
 });
+
+// 2026-12-14 实机：又漏出「（发给他的）」—— 指向性标注，不含任何场景词/元叙述词。
+// 这类是「这段发给谁」的说明，和场景判断是同一类内心旁白。
+test('回归：指向性旁白（发给他的）也要拦住', async () => {
+  const { stripSceneAsides, stripModelBoilerplate } = await import('../lib/util.mjs');
+  assert.equal(stripSceneAsides('（发给他的）'), '', '整条指向标注');
+  assert.equal(stripSceneAsides('（只给他看的）'), '', '另一种指向说法');
+  assert.equal(
+    stripSceneAsides('今天在打印店把报告的页序打反了\n十几块钱白花 还得重打一遍\n一天的好心情没了\n（发给他的）'),
+    '今天在打印店把报告的页序打反了\n十几块钱白花 还得重打一遍\n一天的好心情没了',
+    '末行指向标注要删');
+  assert.equal(stripModelBoilerplate('（发给他的）'), '', '主出站口也要拦');
+  // 真人会发的括号不能误伤
+  for (const keep of ['（笑）你今天怎么样', '今天好累（叹气）', '我（刚睡醒）看到了', '（我昨天在想的那件事）']) {
+    assert.equal(stripSceneAsides(keep), keep, '不能误删：' + keep);
+  }
+  // prompt 层也要覆盖这个形态
+  const rt = (await import('node:fs')).readFileSync(
+    new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
+  assert.ok(rt.includes('（发给他的）'), 'prompt 要点到这个形态');
+});
