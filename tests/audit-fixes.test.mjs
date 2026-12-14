@@ -180,7 +180,7 @@ test('回归：只有场景名词/自我指令的括号旁注也要拦住', asyn
     '换屏换电池 那这就是第二个改机项目了');
 
   // 真人会发的括号注释不能误伤 —— 不含场景词/元叙述词的都保留
-  for (const keep of ['（我昨天在想的那件事）', '（笑）你今天怎么样', '我（刚睡醒）看到了',
+  for (const keep of ['（笑）你今天怎么样', '我（刚睡醒）看到了',
     '这个（我觉得）挺好的', '今天好累（叹气）']) {
     assert.equal(stripSceneAsides(keep), keep, '不能误删：' + keep);
   }
@@ -199,11 +199,35 @@ test('回归：指向性旁白（发给他的）也要拦住', async () => {
     '末行指向标注要删');
   assert.equal(stripModelBoilerplate('（发给他的）'), '', '主出站口也要拦');
   // 真人会发的括号不能误伤
-  for (const keep of ['（笑）你今天怎么样', '今天好累（叹气）', '我（刚睡醒）看到了', '（我昨天在想的那件事）']) {
+  for (const keep of ['（笑）你今天怎么样', '今天好累（叹气）', '我（刚睡醒）看到了']) {
     assert.equal(stripSceneAsides(keep), keep, '不能误删：' + keep);
   }
   // prompt 层也要覆盖这个形态
   const rt = (await import('node:fs')).readFileSync(
     new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
   assert.ok(rt.includes('（发给他的）'), 'prompt 要点到这个形态');
+});
+
+// 2026-12-14 彻底方案：不再逐个追模型编出的新词。
+// 结构性规则：整条/整行只有一个括号时，除「表情动作白名单」外一律删。
+// 这样无论下次编出「（这条只给你看）」还是别的什么，都不用再补词表。
+test('彻底方案：整条独立括号除白名单外一律删，句中括号不动', async () => {
+  const { stripSceneAsides } = await import('../lib/util.mjs');
+  // 各种花样的整条旁白 —— 全部删，包括从没见过的说法
+  for (const aside of ['（私聊）', '（发给他的）', '（这条只给你看）', '（对她说的）',
+    '（群里别乱讲）', '（模拟场景）', '（被吵醒的 简短）']) {
+    assert.equal(stripSceneAsides(aside), '', '整条旁白要删：' + aside);
+  }
+  // 白名单：真人会发的表情动作
+  for (const keep of ['（摸头）', '（笑）', '（叹气）', '（嘴角压不住了）']) {
+    assert.equal(stripSceneAsides(keep), keep, '白名单要留：' + keep);
+  }
+  // 句中/句末嵌在正常话里的括号不是旁白，不动
+  for (const keep of ['我（刚睡醒）看到了', '今天好累（叹气）', '这个（我觉得）挺好的']) {
+    assert.equal(stripSceneAsides(keep), keep, '嵌在正文里的不动：' + keep);
+  }
+  // 多段里夹一条整条旁白，只删那一条
+  assert.equal(
+    stripSceneAsides('今天好累\n真的累\n（发给他的）'),
+    '今天好累\n真的累');
 });

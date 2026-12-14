@@ -3429,7 +3429,8 @@ test('回归：场景旁白（这条对话是私聊）被剥掉，正常聊天�
     '主出站口也要拦场景旁白');
   // 正常内容不能误伤
   assert.equal(stripSceneAsides('（笑）你今天怎么样'), '（笑）你今天怎么样');
-  assert.equal(stripSceneAsides('（我昨天在想的那件事）'), '（我昨天在想的那件事）');
+  // 彻底方案：整条独立括号（除表情动作白名单）一律删，包括这种长括号注释。
+  assert.equal(stripSceneAsides('（我昨天在想的那件事）'), '');
   assert.equal(stripSceneAsides('她说这条消息是私聊的'), '她说这条消息是私聊的');
   assert.equal(stripSceneAsides('我们这是群聊不是私聊 你注意点'), '我们这是群聊不是私聊 你注意点');
   assert.equal(stripSceneAsides('这是私聊还是群聊？你分清楚'), '这是私聊还是群聊？你分清楚');
