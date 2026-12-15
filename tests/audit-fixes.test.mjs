@@ -231,3 +231,37 @@ test('彻底方案：整条独立括号除白名单外一律删，句中括号�
     stripSceneAsides('今天好累\n真的累\n（发给他的）'),
     '今天好累\n真的累');
 });
+
+// 2026-12-15 实机：「（私聊）」又漏了，这次是从**复读重问**那条路漏的。
+//
+// 主回复的 output 过了 stripModelBoilerplate，但 #retryOnRepeat 里
+// `const next = settledReply(events)` 直接返回，没有再过滤 —— 模型重问时
+// 又补了一个「（私聊）」，于是原样发了出去。
+// 同时发现 send() 入口、sendImage/sendFace 的 caption 也都没有兜底过滤。
+test('回归：复读重问的结果、send() 入口、图片/表情 caption 都要过旁白过滤', async () => {
+  const { readFileSync } = await import('node:fs');
+  const rt = readFileSync(new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
+
+  // 1) 复读重问的 next 必须过 stripModelBoilerplate
+  const retryBlock = rt.slice(rt.indexOf('async #retryOnRepeat'), rt.indexOf('async #trySendAutoMeme'));
+  assert.ok(retryBlock.includes('const next = stripModelBoilerplate(settledReply(events));'),
+    '复读重问的返回值也要过滤');
+  assert.ok(!/const next = settledReply\(events\);/.test(retryBlock), '不能再用未过滤的 settledReply');
+
+  // 函数定义顺序：sendFace → findArchivedImage → sendImage → send → sendChat
+  // 2) send() 入口兜底
+  const sendBlock = rt.slice(rt.indexOf('async send(kind, peerId, text'), rt.indexOf('async sendChat('));
+  assert.ok(sendBlock.includes('text = stripModelBoilerplate(text);'), 'send() 入口要有最后一道过滤');
+  assert.ok(sendBlock.includes("status: 'filtered'"), '剥空要返回 filtered');
+
+  // 3) caption 也要过滤
+  const imgBlock = rt.slice(rt.indexOf('async sendImage('), rt.indexOf('async send(kind'));
+  assert.ok(imgBlock.includes('caption = stripModelBoilerplate(caption);'), 'sendImage 的 caption 要过滤');
+  const faceBlock = rt.slice(rt.indexOf('async sendFace('), rt.indexOf('async findArchivedImage('));
+  assert.ok(faceBlock.includes('caption = stripModelBoilerplate(caption);'), 'sendFace 的 caption 要过滤');
+
+  // 4) 行为验证：整条「（私聊）」经 stripModelBoilerplate 后为空
+  const { stripModelBoilerplate } = await import('../lib/util.mjs');
+  assert.equal(stripModelBoilerplate('（私聊）'), '', '单条旁白剥空');
+  assert.equal(stripModelBoilerplate('还放了青柠和小米辣呢\n居然还是甜的\n（私聊）'), '还放了青柠和小米辣呢\n居然还是甜的');
+});
