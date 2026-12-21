@@ -3505,6 +3505,73 @@ test('回归：拍一拍通知要转成入站消息（接收方向不再静默�
   assert.notEqual(x.messageId, y.messageId, '同秒不同人不能撞 id');
 });
 
+test('回归：拍一拍识别 OneBot v11 标准两级字段 notify + poke（#6）', async () => {
+  const { normalizePoke } = await import('../lib/onebot.mjs');
+  const SELF = '1000000001', A = '2000000002', B = '1111111111';
+  // 标准私聊拍一拍（NapCat / go-cqhttp 上报格式）
+  const priv = normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    sub_type: 'poke',
+    self_id: SELF,
+    user_id: A,
+    target_id: SELF,
+  }, SELF);
+  assert.ok(priv, '标准 notify/poke 私聊应识别');
+  assert.equal(priv.kind, 'private');
+  assert.equal(priv.peerId, A);
+  assert.equal(priv.senderId, A);
+  assert.equal(priv.mentioned, true);
+  assert.equal(priv.isPoke, true);
+  // 标准群聊拍一拍
+  const grp = normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    sub_type: 'poke',
+    self_id: SELF,
+    user_id: A,
+    group_id: '3000000003',
+    target_id: SELF,
+  }, SELF);
+  assert.ok(grp, '标准 notify/poke 群聊应识别');
+  assert.equal(grp.kind, 'group');
+  assert.equal(grp.peerId, '3000000003');
+  // 拍别人不能误判为拍我
+  assert.equal(normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    sub_type: 'poke',
+    self_id: SELF,
+    user_id: A,
+    group_id: '3000000003',
+    target_id: B,
+  }, SELF), null, '标准 notify/poke 拍别人时应忽略');
+  // 同属 notify 的其它 sub_type 不能误判成拍一拍
+  assert.equal(normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    sub_type: 'lucky_king',
+    self_id: SELF,
+    user_id: A,
+    group_id: '3000000003',
+    target_id: SELF,
+  }, SELF), null, 'notify/lucky_king 不应被识别为拍一拍');
+  assert.equal(normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    sub_type: 'honor',
+    self_id: SELF,
+    user_id: A,
+    group_id: '3000000003',
+  }, SELF), null, 'notify/honor 不应被识别为拍一拍');
+  assert.equal(normalizePoke({
+    post_type: 'notice',
+    notice_type: 'notify',
+    self_id: SELF,
+    user_id: A,
+  }, SELF), null, '缺少 sub_type 的 notify 不应被识别为拍一拍');
+});
+
 test('回归：accept() 先认 poke 再走 normalizeEvent', () => {
   const rt = read('lib/runtime.mjs');
   assert.match(rt, /const message = normalizePoke\(event, this\.config\.selfId\)/, 'accept 要接住 poke');
