@@ -112,12 +112,27 @@ test('normalizeConfig: only window/auto proactiveMode, followupsEnabled, no remo
   assert.equal('avoidAiPhrases' in cfg.reply, false);
   assert.equal('stripTrailingPeriod' in cfg.reply, false);
 
+  assert.equal(cfg.life.proactiveWindowEnabled, true);
+  assert.equal(cfg.life.proactiveAutoEnabled, false);
+
   const hybridFallback = normalizeConfig({ ...base, life: { proactiveMode: 'hybrid' } }, '/tmp/test-config.json');
   assert.equal(hybridFallback.life.proactiveMode, 'window');
+  assert.equal(hybridFallback.life.proactiveWindowEnabled, true);
+  assert.equal(hybridFallback.life.proactiveAutoEnabled, false);
 
   const autoCfg = normalizeConfig({ ...base, life: { proactiveMode: 'auto', followupsEnabled: false } }, '/tmp/test-config.json');
   assert.equal(autoCfg.life.proactiveMode, 'auto');
+  assert.equal(autoCfg.life.proactiveWindowEnabled, false);
+  assert.equal(autoCfg.life.proactiveAutoEnabled, true);
   assert.equal(autoCfg.life.followupsEnabled, false);
+
+  const bothCfg = normalizeConfig({ ...base, life: { proactiveWindowEnabled: true, proactiveAutoEnabled: true } }, '/tmp/test-config.json');
+  assert.equal(bothCfg.life.proactiveMode, 'both');
+  assert.equal(bothCfg.life.proactiveWindowEnabled, true);
+  assert.equal(bothCfg.life.proactiveAutoEnabled, true);
+
+  const offCfg = normalizeConfig({ ...base, life: { proactiveWindowEnabled: false, proactiveAutoEnabled: false } }, '/tmp/test-config.json');
+  assert.equal(offCfg.life.proactiveMode, 'off');
 });
 
 test('virtual-life-generate supports recentState prompt, auto-fill instructions, and recentUpdates output', async () => {
