@@ -52,6 +52,32 @@ test('humanlike 接线：周日程生成要把 recentState 传进去并把 recen
   assert.ok(genStart > 0);
   const gen = v.slice(genStart);
   assert.ok(gen.includes('this.runtime.recentState?.listActive?.()'), 'generate 要读取进行中的近期小状态');
-  assert.ok(/buildPrompt\(\{[\s\S]*?recentState,/.test(gen), 'buildPrompt 要收到 recentState');
+  assert.ok(/buildPrompt\(\{[\s\S]*?recentState:\s*recentItems,/.test(gen), 'buildPrompt 要收到 recentState: recentItems');
   assert.ok(gen.includes('applyUpdates?.(result.recentUpdates)'), '生成后要把 recentUpdates 写回 RecentStateStore');
+});
+
+// v2 审查发现：群聊的未闭环话题按发送者 QQ 存 personId，而 listDue 拿群号比 → 永远匹配不上。
+test('humanlike 接线：群聊未闭环话题要用群号做 personId，detail 要落盘', async () => {
+  const rt = readFileSync(new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
+  const seg = rt.slice(rt.indexOf('recordTurnDynamics'), rt.indexOf('async recordMemory'));
+  assert.ok(/targetKind === 'group'[\s\S]{0,200}message\.peerId/.test(seg), '群聊要用群号当 personId');
+  assert.ok(seg.includes('detail: String(f?.detail ?? \'\').trim()'), '要把 detail 传给 followups.add');
+
+  const fol = readFileSync(new URL('../lib/followups.mjs', import.meta.url), 'utf8');
+  const nb = fol.slice(fol.indexOf('function normalizeFollowup'), fol.indexOf('export class FollowupStore'));
+  assert.ok(nb.includes('detail'), 'normalizeFollowup 要保留 detail');
+  const { FollowupStore } = await import('../lib/followups.mjs');
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-fu2-'));
+  try {
+    const st = new FollowupStore({ dataDir: dir });
+    await st.init();
+    const it = await st.add({ personId: '12345678', kind: 'group', topic: '小组作业分工', detail: '周五前要交', dueAt: Date.now() - 1000 });
+    assert.equal(it.detail, '周五前要交');
+    // 群聊 target.peerId 是群号，personId 也用群号才能被 listDue 取到
+    const due = st.listDue({ kind: 'group', peerId: '12345678' }, Date.now());
+    assert.equal(due.length, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

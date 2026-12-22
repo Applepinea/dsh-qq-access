@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,7 +11,6 @@ import {
 } from '../lib/recent-state.mjs';
 import { FollowupStore, renderFollowupHint } from '../lib/followups.mjs';
 import { ProactiveScheduler, parseProactiveSkip } from '../lib/proactive-scheduler.mjs';
-import { findAiPhrases, stripTrailingPeriod } from '../lib/util.mjs';
 import { normalizeConfig } from '../lib/config.mjs';
 import { buildPrompt, normalizeGenerated } from '../lib/virtual-life-generate.mjs';
 
@@ -97,32 +96,35 @@ test('ProactiveScheduler: skip parsing, exponential backoff, schedule/consume', 
   }
 });
 
-test('util helpers: findAiPhrases and stripTrailingPeriod preserve code/URLs/lists', () => {
-  assert.ok(findAiPhrases('我理解你的感受，希望这对你有帮助').length >= 2);
-  assert.equal(findAiPhrases('行那你先去忙吧').length, 0);
-
-  assert.equal(stripTrailingPeriod('今天挺累的。'), '今天挺累的');
-  assert.equal(stripTrailingPeriod('看这里 https://example.com/a。'), '看这里 https://example.com/a。');
-  assert.equal(stripTrailingPeriod('```js\nconst a = 1;\n```\n结束。'), '```js\nconst a = 1;\n```\n结束。');
-  assert.equal(stripTrailingPeriod('- 第一条。'), '- 第一条。');
-});
-
-test('normalizeConfig keeps backward-compatible defaults for new fields', () => {
-  const cfg = normalizeConfig({
+test('normalizeConfig: only window/auto proactiveMode, followupsEnabled, no removed AI/period flags', () => {
+  const base = {
     selfId: '100001',
     onebot: { apiUrl: 'http://127.0.0.1:3000', token: 'abcdefghijklmnop' },
     events: { port: 6701, secret: 'abcdefghijklmnop' },
-  }, '/tmp/test-config.json');
+  };
+  const cfg = normalizeConfig(base, '/tmp/test-config.json');
   assert.equal(cfg.life.proactiveMode, 'window');
+  assert.equal(cfg.life.followupsEnabled, true);
   assert.equal(cfg.life.proactivePaused, false);
   assert.equal(cfg.life.recentState.enabled, true);
   assert.equal(cfg.life.recentState.inject, true);
   assert.equal(cfg.life.recentState.maxPerKind, 2);
-  assert.equal(cfg.reply.avoidAiPhrases, true);
-  assert.equal(cfg.reply.stripTrailingPeriod, false);
+  assert.equal('avoidAiPhrases' in cfg.reply, false);
+  assert.equal('stripTrailingPeriod' in cfg.reply, false);
+
+  const hybridFallback = normalizeConfig({ ...base, life: { proactiveMode: 'hybrid' } }, '/tmp/test-config.json');
+  assert.equal(hybridFallback.life.proactiveMode, 'window');
+
+  const autoCfg = normalizeConfig({ ...base, life: { proactiveMode: 'auto', followupsEnabled: false } }, '/tmp/test-config.json');
+  assert.equal(autoCfg.life.proactiveMode, 'auto');
+  assert.equal(autoCfg.life.followupsEnabled, false);
 });
 
-test('virtual-life-generate supports recentState prompt and recentUpdates output', () => {
+test('virtual-life-generate supports recentState prompt, auto-fill instructions, and recentUpdates output', async () => {
+  const vlgSrc = await readFile(new URL('../lib/virtual-life-generate.mjs', import.meta.url), 'utf8');
+  assert.match(vlgSrc, /applyUpdates/);
+  assert.match(vlgSrc, /recentUpdates/);
+
   const prompt = buildPrompt({
     persona: '测试人设',
     previous: null,
@@ -143,4 +145,13 @@ test('virtual-life-generate supports recentState prompt and recentUpdates output
   });
   assert.equal(parsed.recentUpdates.length, 1);
   assert.equal(parsed.recentUpdates[0].status, 'done');
+});
+
+test('runtime skips recentChatSummary in sharedAgent mode and calls recordTurnDynamics', async () => {
+  const rtSrc = await readFile(new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
+  assert.match(rtSrc, /useSharedSession\s*=\s*this\.config\.reply\?\.sharedAgent === true/);
+  assert.match(rtSrc, /if \(!useSharedSession\)/);
+  assert.match(rtSrc, /async recordTurnDynamics\(/);
+  assert.match(rtSrc, /this\.recordTurnDynamics\(/);
+  assert.doesNotMatch(rtSrc, /avoidAiPhrases|stripTrailingPeriod|findAiPhrases/);
 });
