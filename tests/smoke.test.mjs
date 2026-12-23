@@ -1477,7 +1477,8 @@ test('#composeProactive 要把 target 透传，并把 raw 事件带回来', () =
 test('主动消息发出后要记情感和念头', () => {
   const rt = read('lib/runtime.mjs');
   const i = rt.indexOf('async tickProactive(');
-  const seg = rt.slice(i, i + 12000);
+  // 1.7.x 给主动消息加了预约 / 回头再问 / 失败冷却，函数变长了；窗口从 12000 放宽到 16000。
+  const seg = rt.slice(i, i + 16000);
   assert.match(seg, /this\.recordEmotion\(/, '主动消息后要 recordEmotion');
   assert.match(seg, /this\.recordThoughts\(/, '主动消息后要 recordThoughts');
   assert.match(seg, /source: '主动消息'/, '要标明来源');
