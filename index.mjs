@@ -29,8 +29,15 @@ export async function apply(ctx, config = {}) {
     if (error?.code !== 'ENOENT') throw error;
     logger.warn?.('[dsh-qq-access] 还没有配置文件：' + configPath + '。面板已打开，请在页面顶部生成配置，然后重载插件。');
     const disposeUi = registerUi(ctx, null, configPath);
-    ctx.on('dispose', async () => { try { await disposeUi?.(); } catch (disposeError) { noteLog('dispose ui (bootstrap) failed: ' + String(disposeError?.stack ?? disposeError).slice(0, 2000)); } });
-    return;
+    let bootDisposed = false;
+    const disposeBoot = async () => {
+      if (bootDisposed) return;
+      bootDisposed = true;
+      try { await disposeUi?.(); }
+      catch (disposeError) { noteLog('dispose ui (bootstrap) failed: ' + String(disposeError?.stack ?? disposeError).slice(0, 2000)); }
+    };
+    ctx.on('dispose', disposeBoot);
+    return disposeBoot;
   }
 
   // Load the host's message factory so admission uses its exact identity format.
@@ -59,7 +66,11 @@ export async function apply(ctx, config = {}) {
   // Disposal must finish even when one stage hangs: a stuck dispose leaves the
   // fiber inactive while the event server keeps running, which shows up later as
   // "cannot get required service ... in inactive context" on every reply.
-  ctx.on('dispose', async () => {
+  let disposed = false;
+  const disposeAll = async () => {
+    if (disposed) return;
+    disposed = true;
+    noteLog('dispose begin');
     const step = async (label, run, timeoutMs = 8000) => {
       try {
         await Promise.race([
@@ -74,7 +85,8 @@ export async function apply(ctx, config = {}) {
     await step('runtime', () => runtime.stop());
     await step('napcat', () => manager?.stop());
     await step('background', () => background, 2000);
-  });
+  };
+  ctx.on('dispose', disposeAll);
   const disposers = [];
   // B19：工具集必须能在热更新时重建。
   //
@@ -164,7 +176,8 @@ export async function apply(ctx, config = {}) {
     }
   } catch (error) {
     for (const dispose of disposers.reverse()) dispose();
-    await runtime.stop();
+    await disposeAll();
     throw error;
   }
+  return disposeAll;
 }

@@ -149,7 +149,7 @@ test('问题 3：群聊开关关着时，名单里的群不会被回头追问，
     await rt.proactiveScheduler.schedule({ targetKey: 'group:30003', afterMinutes: 1, source: 'model_plan' }, Date.now() - 5 * 60_000);
     await rt.tickProactive();
     assert.equal(creates(), 0);
-    assert.equal(rt.proactiveScheduler.pendingPings.length, 0);
+    assert.equal(rt.proactiveScheduler.pendingPings.length, 1, '仅临时关闭群聊开关时应保留预约');
   } finally { await rt.stop(); await rm(dataDir, { recursive: true, force: true }); }
 });
 
@@ -183,4 +183,28 @@ test('问题 3：自动提取不给名单外会话写预约（源码约束）', 
   assert.match(src, /const wantNextPing = [^;]*#proactiveEligible\(/, 'wantNextPing 必须过统一资格判断');
   const tools = readFileSync(new URL('../lib/tools.mjs', import.meta.url), 'utf8');
   assert.match(tools, /proactiveTargetAllowed\(\{ kind, peerId \}\)/, 'qq_schedule_proactive 设预约时要过资格判断');
+});
+
+test('defer 不污染 backoffUntil，重启后保留 attempts / retryAt / silenceDeferUntil', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'qqa-sched-persist-'));
+  try {
+    const s1 = new ProactiveScheduler({ dataDir: dir, logger: quiet });
+    await s1.init();
+    const now = Date.now();
+    const ping = await s1.schedule({ targetKey: 'private:20002', afterMinutes: 1, source: 'reminder', explicit: true }, now - 5 * 60_000);
+    await s1.recordFailure(ping.id, 'network timeout', now);
+    await s1.defer('private:20002', 60, now);
+    assert.equal(s1.isSilenceDeferred('private:20002', now), true);
+    assert.equal(s1.isBackedOff('private:20002', now), false, 'defer 不能污染 backoffUntil');
+    await s1.flush();
+
+    const s2 = new ProactiveScheduler({ dataDir: dir, logger: quiet });
+    await s2.init();
+    const reloaded = s2.pendingPings.find((p) => p.id === ping.id);
+    assert.equal(reloaded.attempts, 1);
+    assert.ok(reloaded.retryAt > now);
+    assert.equal(reloaded.lastError, 'network timeout');
+    assert.equal(s2.isSilenceDeferred('private:20002', now), true);
+    assert.equal(s2.isBackedOff('private:20002', now), false);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
