@@ -6,7 +6,9 @@
 
 - **热更新（不重启 DSH 切版本）**：新增 ``lib/hot-updater.mjs`` 与固定入口壳子。
   ``index.mjs`` 的 ``apply()`` 只负责加载与切换版本，真正逻辑改名 ``applyCore(ctx, config, { updater })``。
-  面板可「检查更新 → 热更新 → 回滚上一版 / 自愿重载」；只接受本仓库 GitHub Releases 的 HTTPS 资产，
+  面板可「检查更新 → 热更新 → 回滚上一版 / 自愿重载」；热更新源改为 **npm 官方源**（registry.npmjs.org）：
+  检查 `GET /dsh-qq-access/latest` 取版本与 `dist.tarball` / `dist.integrity`，下载后校验 sha512 再安装；
+  下载地址只允许 npm 官方源且路径必须是 `/dsh-qq-access/-/dsh-qq-access-*.tgz`；
   下载后先预检语法，切换时保留 NapCat 不断线，新版启动失败会自动回滚到上一版本；磁盘只保留 current + previous。
 
 - **面板导航升级**：吸顶双行导航（分组 Tab + 当前分组的胶囊跳转），滚动时自动切换 Tab 并高亮当前卡片；

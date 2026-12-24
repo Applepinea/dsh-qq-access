@@ -37,7 +37,7 @@ test('hot-updater：sanitizeVersion 拒绝路径穿越与非法字符', () => {
   assert.throws(() => sanitizeVersion('1.7.2;rm -rf /'));
 });
 
-test('hot-updater：checkForUpdate 正确解析 GitHub Releases 响应', async () => {
+test('hot-updater：checkForUpdate 正确解析 npm registry 响应', async () => {
   const baseDir = await mkdtemp(join(tmpdir(), 'qqa-hu-check-'));
   try {
     const updater = new HotUpdater({
@@ -47,12 +47,13 @@ test('hot-updater：checkForUpdate 正确解析 GitHub Releases 响应', async (
         ok: true,
         status: 200,
         json: async () => ({
-          tag_name: 'v1.7.2',
-          body: '修复若干问题',
-          html_url: 'https://github.com/Applepinea/dsh-qq-access/releases/tag/v1.7.2',
-          assets: [
-            { name: 'dsh-qq-access-1.7.2.tgz', browser_download_url: 'https://example.com/dsh-qq-access-1.7.2.tgz' },
-          ],
+          name: 'dsh-qq-access',
+          version: '1.7.2',
+          description: '修复若干问题',
+          dist: {
+            tarball: 'https://registry.npmjs.org/dsh-qq-access/-/dsh-qq-access-1.7.2.tgz',
+            integrity: 'sha512-TESTINTEGRITY==',
+          },
         }),
       }),
     });
@@ -60,7 +61,9 @@ test('hot-updater：checkForUpdate 正确解析 GitHub Releases 响应', async (
     assert.equal(res.hasUpdate, true);
     assert.equal(res.latestVersion, '1.7.2');
     assert.equal(res.assetName, 'dsh-qq-access-1.7.2.tgz');
-    assert.equal(res.assetUrl, 'https://example.com/dsh-qq-access-1.7.2.tgz');
+    assert.equal(res.assetUrl, 'https://registry.npmjs.org/dsh-qq-access/-/dsh-qq-access-1.7.2.tgz');
+    assert.equal(res.integrity, 'sha512-TESTINTEGRITY==');
+    assert.equal(res.htmlUrl, 'https://www.npmjs.com/package/dsh-qq-access');
   } finally {
     await rm(baseDir, { recursive: true, force: true });
   }
