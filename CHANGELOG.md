@@ -1,5 +1,49 @@
 # 变更记录
 
+## 1.7.2
+
+### 新增
+
+- **热更新（不重启 DSH 切版本）**：新增 ``lib/hot-updater.mjs`` 与固定入口壳子。
+  ``index.mjs`` 的 ``apply()`` 只负责加载与切换版本，真正逻辑改名 ``applyCore(ctx, config, { updater })``。
+  面板可「检查更新 → 热更新 → 回滚上一版 / 自愿重载」；只接受本仓库 GitHub Releases 的 HTTPS 资产，
+  下载后先预检语法，切换时保留 NapCat 不断线，新版启动失败会自动回滚到上一版本；磁盘只保留 current + previous。
+
+- **面板导航升级**：吸顶双行导航（分组 Tab + 当前分组的胶囊跳转），滚动时自动切换 Tab 并高亮当前卡片；
+  首次配置加 4 步进度条；``api()`` 遇到非 2xx 会抛出可读错误，扫码完成页有「立即重载生效」按钮。
+
+### 修复
+
+- **运行时**：``accept()`` 先过访问控制再取引用上下文；``restorePending`` 处理同秒出入站先后与总队列上限；
+  共享主动回合加 ``busy`` 互斥；``Semaphore.limit`` 支持原地调整；后台记账（情感/记忆/动态提取）纳入 ``inflightBackground`` 等待；
+  ``fileUrlToPath`` 改用 ``node:url``；``[NO_REPLY]`` 与工具已发送时不再重复发送正文。
+
+- **锁**：用临时文件 + ``link()`` 原子创建锁，避免半截空锁被读成有效锁；心跳 rename 重试、释放前等待在途心跳。
+
+- **事件服务器**：超大请求返回 413 后立即断开连接；``headersSent`` 保护；``close()`` 一并关闭所有连接。
+
+- **onebot / napcat**：传输中断统一包装成 ``OneBotTransportError``（避免发送类操作误重发）；接受 ``status: async``；
+  ``saveLearnedFaces`` 改原子写；napcat 采纳 WebUI token 增加「webui.json 比 config.json 新」条件；rename 失败重试。
+
+- **面板服务端**：``config.json`` 损坏先尝试从 ``.bak`` 恢复；``recentState`` / ``qzoneProactive.image`` 改深合并；
+  ``trusted()`` 增加 ``Sec-Fetch-Site`` / ``Origin`` 校验。
+
+- **生图**：``extractImageUrls`` 只接受 http(s) 与 ``data:image``，拒绝模型输出里的本地路径与 ``file://``；
+  超时器与 abort 监听器及时清理。
+
+- **其它**：``virtual-life-generate`` 的 weekday 解析、移除硬编码 ``debug.log`` 路径；若干定时器与错误处理收紧。
+
+### 审查后补的修复
+
+- **会话忙时重新排队的消息会被丢弃**：``reply()`` 里 ``record.busy`` 为真时执行 ``this.pending.set(key, message)``，
+  但 ``pending`` 的值一直是数组（``batchTrigger`` 对非数组返回 null，``flushPending`` 直接 ``continue``）。
+  现在改为存入数组 ``[message]``。
+
+### 其他
+
+- 新增 ``tests/hot-updater.test.mjs``（10 条：版本比较、版本号清洗、Releases 解析、解压安装/切换/回滚、预检失败不动旧版、并发拒绝等）；
+  测试数 286 → 296，``scripts/check.mjs`` 56 个文件通过。
+
 ## 1.7.1
 
 ### 修复

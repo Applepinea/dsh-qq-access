@@ -3,8 +3,12 @@ import { QQRuntime } from './lib/runtime.mjs';
 import { makeTools } from './lib/tools.mjs';
 import { NapcatManager } from './lib/napcat.mjs';
 import { checkSignal, noteLog } from './lib/util.mjs';
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { readFile, writeFile, rename, rm, mkdir } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HotUpdater } from './lib/hot-updater.mjs';
 import { registerUi } from './lib/ui.mjs';
 import { MemeLibrary } from './lib/memes.mjs';
 import { MemeClassifier } from './lib/meme-classify.mjs';
@@ -13,7 +17,13 @@ import { recordManagedStartupFailure } from './lib/startup.mjs';
 export const name = 'qq-access';
 export const inject = ['agents', 'tools', 'systemPrompt', 'llm'];
 
-export async function apply(ctx, config = {}) {
+const ENTRY_FILE = fileURLToPath(import.meta.url);
+let PKG_VERSION = '0.0.0';
+try {
+  PKG_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0';
+} catch { /* 忽略读取失败 */ }
+
+export async function applyCore(ctx, config = {}, { updater = null } = {}) {
   const configPath = config.configPath || defaultConfigPath();
   const logger = ctx.logger ?? console;
 
@@ -28,7 +38,7 @@ export async function apply(ctx, config = {}) {
     // 页面顶部会渲染「填写登录 QQ 号 → 生成配置」的引导，生成后重载插件即可。
     if (error?.code !== 'ENOENT') throw error;
     logger.warn?.('[dsh-qq-access] 还没有配置文件：' + configPath + '。面板已打开，请在页面顶部生成配置，然后重载插件。');
-    const disposeUi = registerUi(ctx, null, configPath);
+    const disposeUi = registerUi(ctx, null, configPath, { updater });
     let bootDisposed = false;
     const disposeBoot = async () => {
       if (bootDisposed) return;
@@ -36,7 +46,7 @@ export async function apply(ctx, config = {}) {
       try { await disposeUi?.(); }
       catch (disposeError) { noteLog('dispose ui (bootstrap) failed: ' + String(disposeError?.stack ?? disposeError).slice(0, 2000)); }
     };
-    ctx.on('dispose', disposeBoot);
+    if (!updater) ctx.on('dispose', disposeBoot);
     return disposeBoot;
   }
 
@@ -44,50 +54,72 @@ export async function apply(ctx, config = {}) {
   const { createUserMessage } = await import('@deepseek-ai/dsh-llm');
   if (typeof createUserMessage !== 'function') throw new Error('Harness 未提供 createUserMessage，请升级 Harness。');
   const runtime = new QQRuntime(resolved, { ctx, createUserMessage, logger });
+  runtime.updater = updater;
   // The sticker library lives beside the archive, so a plugin reinstall keeps it.
+  let classifyTask = null;
+  const classifyAbort = new AbortController();
   if (resolved.memes?.enabled !== false) {
     runtime.memes = new MemeLibrary({
       dataDir: resolved.dataDir,
       maxEntries: resolved.memes?.maxEntries ?? 5000,
       logger,
     });
-    runtime.memes.init().catch(error => logger.warn?.('表情包图库初始化失败：' + error.message));
+    const memesInit = runtime.memes.init();
+    memesInit.catch(error => logger.warn?.('表情包图库初始化失败：' + error.message));
     if (resolved.memes?.visionClassify !== false) {
       runtime.classifier = new MemeClassifier(runtime, { logger });
       // Classification is background work: it must never delay the Host's ready
       // handshake, and stickers simply stay unclassified if it cannot run.
-      runtime.memes.init()
-        .then(() => runtime.classifier.runOnce({ max: 6 }))
+      classifyTask = memesInit
+        .then(() => {
+          if (disposed || classifyAbort.signal.aborted) return;
+          return runtime.classifier.runOnce({ max: 6 });
+        })
         .catch(error => logger.warn?.('表情包自动分类失败：' + error.message));
     }
   }
   let manager, background;
-  const disposeUi = registerUi(ctx, runtime, resolved.configPath ?? configPath);
+  const disposeUi = registerUi(ctx, runtime, resolved.configPath ?? configPath, { updater });
   // Disposal must finish even when one stage hangs: a stuck dispose leaves the
   // fiber inactive while the event server keeps running, which shows up later as
   // "cannot get required service ... in inactive context" on every reply.
   let disposed = false;
-  const disposeAll = async () => {
+  const disposers = [];
+  const disposeAll = async ({ keepNapcat = false } = {}) => {
     if (disposed) return;
     disposed = true;
-    noteLog('dispose begin');
+    classifyAbort.abort();
+    noteLog(keepNapcat ? 'dispose begin (keepNapcat)' : 'dispose begin');
     const step = async (label, run, timeoutMs = 8000) => {
+      let timer;
       try {
         await Promise.race([
           Promise.resolve().then(run),
-          new Promise((resolve) => setTimeout(resolve, timeoutMs).unref?.()),
+          new Promise((resolve) => {
+            timer = setTimeout(() => {
+              noteLog('dispose ' + label + ' timed out after ' + timeoutMs + 'ms');
+              resolve();
+            }, timeoutMs);
+            timer.unref?.();
+          }),
         ]);
       } catch (error) {
         noteLog('dispose ' + label + ' failed: ' + String(error?.stack ?? error).slice(0, 2000));
+      } finally {
+        clearTimeout(timer);
       }
     };
     await step('ui', () => disposeUi?.());
+    for (const dispose of disposers.reverse()) {
+      await step('disposer', () => dispose?.());
+    }
+    disposers.length = 0;
     await step('runtime', () => runtime.stop());
-    await step('napcat', () => manager?.stop());
+    if (!keepNapcat) await step('napcat', () => manager?.stop());
     await step('background', () => background, 2000);
+    if (classifyTask) await step('classifier', () => classifyTask, 2000);
   };
-  ctx.on('dispose', disposeAll);
-  const disposers = [];
+  if (!updater) ctx.on('dispose', disposeAll);
   // B19：工具集必须能在热更新时重建。
   //
   // makeTools() 在调用时读 runtime.config，而 qq_generate_image 是否注册
@@ -129,6 +161,7 @@ export async function apply(ctx, config = {}) {
         try {
           // 先拿数据目录锁，再启动 NapCat：锁冲突不应该把刚拉起的 NapCat 带走。
           await runtime.prepareDataDir();
+          checkSignal(runtime.shutdown.signal);
 
           stage = 'manager-start';
           await manager.start(runtime.shutdown.signal);
@@ -147,10 +180,24 @@ export async function apply(ctx, config = {}) {
             const raw = JSON.parse(await readFile(file, 'utf8'));
             raw.selfId = selfId;
             raw.loginPending = false;
-            const tmp = file + '.tmp';
-            await mkdir(dirname(file), { recursive: true, mode: 0o700 });
-            await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
-            await rename(tmp, file);
+            const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+            try {
+              await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+              await writeFile(tmp, JSON.stringify(raw, null, 2) + '\n', { mode: 0o600 });
+              for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                  await rename(tmp, file);
+                  break;
+                } catch (renameError) {
+                  const retryable = renameError?.code === 'EPERM' || renameError?.code === 'EBUSY';
+                  if (!retryable || attempt === 2) throw renameError;
+                  await new Promise((r) => setTimeout(r, 50 * (attempt + 1)));
+                }
+              }
+            } catch (writeError) {
+              await rm(tmp, { force: true }).catch(() => {});
+              throw writeError;
+            }
             runtime.needsRestart = { selfId, at: Date.now() };
             logger.info?.('[dsh-qq-access] 首次登录成功：QQ ' + selfId + '。配置已写回，请重启 DSH 让它生效。');
             noteLog('首次登录成功，已把 selfId=' + selfId + ' 写回配置；等待用户重启 DSH。');
@@ -175,9 +222,33 @@ export async function apply(ctx, config = {}) {
       logger.info?.(`QQ 接入已启动：本机事件端口 ${runtime.server.port}；群聊回复模式 ${resolved.reply.group}。`);
     }
   } catch (error) {
-    for (const dispose of disposers.reverse()) dispose();
     await disposeAll();
     throw error;
   }
   return disposeAll;
+}
+
+/** 固定入口壳子：负责热更新加载与版本切换，不重启 DSH。 */
+export async function apply(ctx, config = {}) {
+  const logger = ctx.logger ?? console;
+  const configPath = config.configPath || defaultConfigPath();
+  const baseDir = config.hotUpdateDir || dirname(configPath);
+  const updater = new HotUpdater({
+    baseDir,
+    currentVersion: PKG_VERSION,
+    logger,
+    ctx,
+    config,
+    fallbackEntry: ENTRY_FILE,
+    fallbackApply: applyCore,
+  });
+  await updater.startInitial();
+  let disposed = false;
+  const disposeWrapper = async (opts) => {
+    if (disposed) return;
+    disposed = true;
+    await updater.dispose({ keepNapcat: Boolean(opts?.keepNapcat) });
+  };
+  ctx.on('dispose', disposeWrapper);
+  return disposeWrapper;
 }

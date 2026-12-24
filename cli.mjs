@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { randomBytes } from 'node:crypto';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
@@ -9,12 +9,21 @@ import { bootstrapConfig, loadConfig, defaultConfigPath, normalizeConfig } from 
 import { OneBotClient } from './lib/onebot.mjs';
 import { assert, qqId } from './lib/util.mjs';
 import { NAPCAT_RELEASE, installNapcat, inspectInstallation } from './lib/napcat-install.mjs';
-import {NapcatManager, loginUrl, openLoginBrowser, portAvailable } from './lib/napcat.mjs';
+import { NapcatManager, loginUrl, openLoginBrowser, portAvailable } from './lib/napcat.mjs';
+import { acquireLock } from './lib/lock.mjs';
 
 const argv = process.argv.slice(2);
 const command = argv[0] ?? 'help';
-const configIndex = argv.indexOf('--config');
-const configPath = configIndex >= 0 ? resolve(argv[configIndex + 1] ?? '') : defaultConfigPath();
+function readFlagValue(flag) {
+  const idx = argv.indexOf(flag);
+  if (idx < 0) return undefined;
+  const val = argv[idx + 1];
+  if (!val || val.startsWith('-')) {
+    throw new Error(`参数 ${flag} 缺少有效路径值`);
+  }
+  return resolve(val);
+}
+const configPath = readFlagValue('--config') ?? defaultConfigPath();
 const prompt = () => createInterface({ input: stdin, output: stdout });
 
 async function setup() {
@@ -88,28 +97,36 @@ async function doctor() {
 
 async function enableManaged() {
   assert(process.platform === 'win32' && process.arch === 'x64', '托管模式当前支持 Windows x64');
-  const raw = JSON.parse(await readFile(configPath, 'utf8'));
-  raw.napcat = { ...raw.napcat, mode: 'managed', webuiToken: raw.napcat?.webuiToken || randomBytes(24).toString('hex') };
-  // 只调 normalizeConfig 而不使用它的结果：写回磁盘的仍是原来的 raw，
-  // 缺省字段（例如 napcat.webuiPort / loginGraceMs）不会被补进文件。
-  // 真正写回的是规范化后的值。
-  const normalized = normalizeConfig(raw, configPath);
-  // Preserve old credentials, personas, allowlists and all unrelated settings.
-  await writeFile(configPath + `.before-managed-${Date.now()}.json`, await readFile(configPath), { flag: 'wx', mode: 0o600 });
+  const rawText = await readFile(configPath, 'utf8');
+  const raw = JSON.parse(rawText);
+  const candidate = {
+    ...raw,
+    napcat: { ...raw.napcat, mode: 'managed', webuiToken: raw.napcat?.webuiToken || randomBytes(24).toString('hex') },
+  };
+  const normalized = normalizeConfig(candidate, configPath);
+  // Preserve old credentials, personas, allowlists and all unrelated/unknown settings.
+  await writeFile(configPath + `.before-managed-${Date.now()}.json`, rawText, { flag: 'wx', mode: 0o600 });
   const persisted = {
-    ...normalized,
-    napcat: { ...normalized.napcat, mode: 'managed' },
+    ...raw,
+    napcat: { ...raw.napcat, ...normalized.napcat, mode: 'managed' },
   };
   delete persisted.configPath;
-  await writeFile(configPath, JSON.stringify(persisted, null, 2) + '\n', { mode: 0o600 });
+  const tmp = `${configPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+    await writeFile(tmp, JSON.stringify(persisted, null, 2) + '\n', { mode: 0o600 });
+    await rename(tmp, configPath);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
   console.log('已保留原配置并启用 NapCat 托管模式。');
   await installCommand();
 }
 
 async function installCommand() {
   const config = await loadConfig(configPath);
-  const archiveIndex = argv.indexOf('--archive');
-  const archivePath = archiveIndex >= 0 ? resolve(argv[archiveIndex + 1] ?? '') : undefined;
+  const archivePath = readFlagValue('--archive');
   let percent = -1;
   const installed = await installNapcat(config, { archivePath, progress(received, total) {
     const next = Math.floor(received / total * 10) * 10;
@@ -126,11 +143,11 @@ async function napcatLogin() {
   catch {}
   // If Harness already owns the manager, opening the existing WebUI must not
   // create a second NapCat process or rewrite its configuration.
-  const { portAvailable } = await import('./lib/napcat.mjs');
   if (!await portAvailable(config.napcat.webuiPort)) {
     await openLoginBrowser(config);
     console.log('已打开现有 NapCat 登录页。扫码后 Harness 会自动接通。'); return;
   }
+  const releaseLock = await acquireLock(config.dataDir);
   const manager = new NapcatManager(config);
   const abort = new AbortController();
   const stop = () => abort.abort();
@@ -141,7 +158,8 @@ async function napcatLogin() {
     console.log('QQ 扫码登录成功。此临时登录进程将关闭，随后启动 Harness 可复用登录状态。');
   } finally {
     process.removeListener('SIGINT', stop); process.removeListener('SIGTERM', stop);
-    await manager.stop();
+    await manager.stop().catch(() => {});
+    await releaseLock().catch(() => {});
   }
 }
 

@@ -71,13 +71,13 @@ test('审计修复：atomicWriteJson 的 rename 对 EPERM/EBUSY 退避重试', (
 
 test('审计修复：client.js 修好 Steam 解绑、privateMode、表情包开关与轮询', () => {
   const cl = read('lib/client.js');
-  assert.ok(cl.includes('privateMode: data.config.access.privateMode ?? "all",'), 'load() 应初始化 privateMode');
+  assert.ok(/privateMode:\s*data\.config\??\.access\??\.privateMode\s*\?\?\s*"all",/.test(cl), 'load() 应初始化 privateMode');
   // Steam 解绑按钮不能再用字符串 + 元素（会渲染成 [object Object]）。
   assert.ok(!/b\.nickname \? "（" \+ b\.nickname \+ "）" : ""\) \+ "  "\s*\n\s*\+ h\("button"/.test(cl),
     'Steam 解绑按钮不能用 + 拼接');
   assert.ok(cl.includes('checked: form.memesAutoSend'), '表情包卡片应提供 memesAutoSend 开关');
   assert.ok(cl.includes('/memes/image?id='), '待审核表情包应展示缩略图');
-  assert.ok(cl.includes('setInterval(() => { load(); }, 2500)'), '待登录屏应自动轮询状态');
+  assert.ok(/setInterval\(\(\) => \{[\s\S]{0,180}load\(\)[\s\S]{0,120}\}, 2500\)/.test(cl), '待登录屏应自动轮询状态');
   assert.ok(cl.includes('"刷新状态"'), '应有手动刷新按钮');
 });
 
@@ -148,7 +148,7 @@ test('审计修复：save() 不能引用尚未声明的 data（TDZ）', () => {
   // load() 里必须真的初始化它，否则下拉框仍会落回第一项
   const loadStart = cl.indexOf('setForm((prev) => ({');
   const loadBlock = cl.slice(loadStart, cl.indexOf('}));', loadStart));
-  assert.ok(loadBlock.includes('privateMode: data.config.access.privateMode ?? "all"'),
+  assert.ok(/privateMode:\s*data\.config\??\.access\??\.privateMode\s*\?\?\s*"all"/.test(loadBlock),
     'load() 必须初始化 privateMode');
 });
 
@@ -264,4 +264,21 @@ test('回归：复读重问的结果、send() 入口、图片/表情 caption 都
   const { stripModelBoilerplate } = await import('../lib/util.mjs');
   assert.equal(stripModelBoilerplate('（私聊）'), '', '单条旁白剥空');
   assert.equal(stripModelBoilerplate('还放了青柠和小米辣呢\n居然还是甜的\n（私聊）'), '还放了青柠和小米辣呢\n居然还是甜的');
+});
+
+
+// 2026-12-24 审查 1.7.2：reply() 里 record.busy 时「重新排队」把单个 message 塞进 pending，
+// 而 pending 的值一直是数组 —— flushPending 的 batchTrigger(messages) 对非数组返回 null，
+// 消息被直接 continue 丢掉。必须存成 [message]。
+test('1.7.2 回归：会话忙时重新排队要存成数组，否则消息会被丢弃', async () => {
+  const { readFileSync } = await import('node:fs');
+  const rt = readFileSync(new URL('../lib/runtime.mjs', import.meta.url), 'utf8');
+  assert.ok(!rt.includes('this.pending.set(key, message)'), '不能把单个 message 直接塞进 pending');
+  assert.ok(rt.includes('this.pending.set(key, [message])'), '重新排队应存成数组 [message]');
+
+  // 行为验证：batchTrigger 只认数组
+  const { batchTrigger } = await import('../lib/util.mjs');
+  const msg = { kind: 'private', peerId: '12345', text: 'hi', messageId: '1', direction: 'in' };
+  assert.ok(batchTrigger([msg], 4), '数组能拿到 trigger');
+  assert.equal(batchTrigger(msg, 4), null, '单个对象 batchTrigger 返回 null（这就是会被丢的原因）');
 });
